@@ -1,16 +1,38 @@
 #include <inputs.h>
+#include <thermistor.h>
 
 namespace Inputs {
-inputsState inputs = {0, 0, 0};
-uint32_t inputDirty = 0;
+stateData state = {0, 0};
+
+bool checkBtn = false;
+
+void btnChangeISR() {
+  checkBtn = true;
+}
 
 void inputChangeISR() {
-  if (inputDirty != 0) return;
-  // static uint32_t debounce_timer = millis() + 10;  // debounce by 1 ms
-  // if (millis() < debounce_timer) return;
-  // debounce_timer = millis() + 10;  // will prevent reentrancy for 1ms
+  static uint32_t triggers = 0;
+  static uint32_t debounce_timer = millis();
+  // noInterrupts();
 
-  inputDirty = millis();
+  if (millis() < debounce_timer + 30) return;  // will prevent reentrancy for 30ms
+  delayMicroseconds(2000);                     // wait for inputs to stabilize
+
+  // Serial.printf("trig_%i debounce_timer: %i, milis: %i", triggers, debounce_timer, millis());
+  // Serial.printf(" a: %i, b: %i - t: %i \n", digitalRead(ENCODER_A_PIN), digitalRead(ENCODER_B_PIN), micros());
+
+  bool enc_b = digitalRead(ENCODER_B_PIN);
+  if (enc_b) {
+    state.enc_down = true;
+    state.enc_up = false;
+  } else {
+    state.enc_down = false;
+    state.enc_up = true;
+  }
+
+  state.dirty = true;
+  debounce_timer = millis();
+  triggers++;
 }
 
 void begin() {
@@ -21,94 +43,104 @@ void begin() {
   pinMode(ENCODER_B_PIN, INPUT_PULLUP);
   pinMode(ENCODER_SW_PIN, INPUT_PULLUP);
 
-  attachInterrupt(ENCODER_A_PIN, inputChangeISR, FALLING);
-  attachInterrupt(ENCODER_SW_PIN, inputChangeISR, CHANGE);
-
-  // setup ADC
-  ADC->CTRLB.reg = ADC_CTRLB_PRESCALER_DIV512 |  // Divide Clock ADC GCLK by 512 (48MHz/512 = 93.7kHz)
-                   ADC_CTRLB_RESSEL_16BIT;       // Set ADC resolution to either 16-bit accumulation/averaging mode
-  while (ADC->STATUS.bit.SYNCBUSY)
-    ;                                            // Wait for synchronization
-  ADC->AVGCTRL.reg = ADC_AVGCTRL_ADJRES(0x4) |   // Divide the accumulated 16-bit value by 4 generating an averaged 12-bit result
-                     ADC_AVGCTRL_SAMPLENUM_256;  // Accumulates 256 samples generating 16-bit value
-  ADC->SAMPCTRL.reg = 0x3f;                      // Set max Sampling Time Length to half divided ADC clock pulse times SAMPCTRL (341.33us)
-  ADC->INPUTCTRL.bit.MUXPOS = 0x0;               // Set the analog input to A0
-  while (ADC->STATUS.bit.SYNCBUSY)
-    ;                         // Wait for synchronization
-  ADC->CTRLA.bit.ENABLE = 1;  // Enable the ADC
-  while (ADC->STATUS.bit.SYNCBUSY)
-    ;
+  attachInterrupt(digitalPinToInterrupt(ENCODER_A_PIN), inputChangeISR, RISING);
+  attachInterrupt(digitalPinToInterrupt(ENCODER_SW_PIN), btnChangeISR, CHANGE);
+  analogReference(AR_DEFAULT);
+  analogReadResolution(16);
+  interrupts();
 }
 
-void resetInputs() {
-  inputs.enc_down = false;
-  inputs.enc_up = false;
-  inputs.btn_long_press = false;
-  inputs.btn_press = false;
+void reset() {
+  state.enc_down = false;
+  state.enc_up = false;
+  state.btn_long_press = false;
+  state.btn_press = false;
+  state.dirty = false;
 }
 
-void serviceInputs() {
-  static bool btn_state = true;
+void serviceBtn() {
+  static bool prev_btn_state = HIGH;
   static uint32_t btn_down_time = 0;
 
-  if (inputDirty == 0 || (millis() - inputDirty) < 5) return;
-
+  if (!checkBtn) return;
   bool btn = digitalRead(ENCODER_SW_PIN);
-  bool enc_a = digitalRead(ENCODER_A_PIN);
-  bool enc_b = digitalRead(ENCODER_B_PIN);
 
-  if (!btn_state && btn) {
-    if (millis() - btn_down_time > 200) {
+  if (!prev_btn_state && btn) {  // btn state
+    if (millis() - btn_down_time > 400) {
       Serial.print(millis() - btn_down_time);
-      inputs.btn_long_press = true;
-      inputs.btn_press = false;
+      Serial.println();
+      state.btn_long_press = true;
+      state.btn_press = false;
+      Serial.println("long press");
     } else {
-      inputs.btn_press = true;
-      inputs.btn_long_press = false;
+      state.btn_press = true;
+      state.btn_long_press = false;
       Serial.println("regular press");
     }
+    state.dirty = true;
   }
 
-  if (btn_state && !btn) {  // is a button release
+  if (prev_btn_state && !btn) {  // is a button release
     btn_down_time = millis();
   }
 
   // get button state
-  btn_state = btn;
-  if (!enc_a && !enc_b) {
-    inputs.enc_down = true;
-    inputs.enc_up = false;
-  }
-  if (!enc_a && enc_b) {
-    inputs.enc_down = false;
-    inputs.enc_up = true;
-  }
-
-  inputDirty = 0;
+  prev_btn_state = btn;
+  checkBtn = false;
 }
 
-/** returns the current temp*/
-uint16_t getTemp(uint8_t averages) {
-  // Initiate a software trigger to start an ADC conversion
-  ADC->SWTRIG.bit.START = 1;
-  // Wait for write synchronization
-  while (ADC->STATUS.bit.SYNCBUSY)
-    ;
-  // Wait for the conversion to complete
-  while (!ADC->INTFLAG.bit.RESRDY)
-    ;
-  ADC->INTFLAG.bit.RESRDY = 1;  // Clear the result ready (RESRDY) interrupt flag
-  while (ADC->STATUS.bit.SYNCBUSY)
-    ;  // Wait for read synchronization
-  return ADC->RESULT.reg;
+/**
+ *  returns the temperature mapped value
+ *  in tenths of centigrade :ie: 375 -> 37.5c
+ */
+uint16_t getMappedValue(uint16_t adc_val) {
+  uint16_t x1, x2 = 0;
+  uint16_t y1, y2 = 0;
+
+  // do some simple rough, and most likely innacurate approximation
+  // y = y1 + ((x – x1)/(x2 - x1) * (y2 - y1)) (linear interpolation)
+
+  uint8_t tblLen = sizeof(thermistorTbl) / sizeof(thermistorTbl[0]);
+  for (uint8_t idx = 0; idx < tblLen; idx++) {
+    x2 = thermistorTbl[idx][1];
+    y2 = thermistorTbl[idx][0];
+
+    if (idx > 0) {
+      x1 = thermistorTbl[idx - 1][1];
+      y1 = thermistorTbl[idx - 1][0];
+    }
+
+    if (adc_val < x2) {  // table is sorted so we search for the first readout that is greater than our adc_val
+      uint16_t value = (y1 + (float)((float)(adc_val - x1) / (x2 - x1) * (y2 - y1))) * 10;
+      return value;
+    }
+  }
+}
+
+void getTemp() {
+  static uint8_t sampleIdx = 0;
+  static uint16_t sampled = 0;
+
+  static uint32_t debounce = millis();
+
+  if (millis() < debounce + 100) return;  // take a measurement maximally once every 100 ms
+  debounce = millis();
+
+  sampled = (sampled + analogRead(THERMISTOR_PIN)) / 2;
+
+  sampleIdx = ++sampleIdx % 8;  // take 8 samples before using the averaged value
+  if (sampleIdx == 0) {
+    state.temp = getMappedValue(sampled);
+    // Serial.printf("adcval: %i, mapped: %i", avgs, state.temp);
+  }
 }
 
 void loop() {
-  serviceInputs();
+  serviceBtn();
+  getTemp();
 }
 
-inputsState getInputs() {
-  return inputs;
+stateData getInputs() {
+  return state;
 }
-
 }  // namespace Inputs

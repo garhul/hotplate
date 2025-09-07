@@ -3,24 +3,28 @@
 
 #include <Arduino.h>
 
-#define THERMISTOR_PIN D10
-#define ENCODER_A_PIN D3
-#define ENCODER_B_PIN D2
-#define ENCODER_SW_PIN D1
+#define THERMISTOR_PIN D0
+#define ENCODER_A_PIN D8
+#define ENCODER_B_PIN D9
+#define ENCODER_SW_PIN D7
 
 namespace Inputs {
-struct inputsState {
-  uint8_t enc_up : 1;
-  uint8_t enc_down : 1;
-  uint8_t btn_press : 1;
-  uint8_t btn_long_press : 1;
-  uint8_t : 4;  // blocked 4 bits on the byte
-};
 
-void begin();
-uint16_t getTemp();
-void loop();
-inputsState getInputs();
+  struct stateData {
+    uint8_t enc_up : 1;
+    uint8_t enc_down : 1;
+    uint8_t btn_press : 1;
+    uint8_t btn_long_press : 1;
+    uint8_t dirty : 1;
+    uint8_t : 3;  // blocked bits on the byte
+    uint16_t temp;
+  };
+
+  void begin();
+  void loop();
+  void reset();
+  stateData getInputs();
+
 }  // namespace Inputs
 
 #endif

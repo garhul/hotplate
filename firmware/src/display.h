@@ -1,7 +1,9 @@
 #ifndef __DISPLAY_H__
 #define __DISPLAY_H__
 
-#define FONT u8g2_font_6x13_mf
+#define FONT u8g2_font_spleen6x12_mf
+#define FONT_BIG u8g2_font_spleen8x16_mf
+#define FONT_BIGGER u8g2_font_spleen16x32_mf
 
 #include <Arduino.h>
 #include <U8g2lib.h>
@@ -19,9 +21,25 @@
 namespace Display {
 // // U8G2_SH1106_128X64_NONAME_1_HW_I2C oled;
 
+enum STATES {
+  HEATING,
+  HOLDING,
+  IDLE,
+  COOLING,
+  MENU,
+};
+
+struct displayData {
+  uint16_t target_temp;
+  uint16_t current_temp;
+  uint16_t pwm;
+  uint16_t menu;
+};
+
 void test();
 void scan();
 void begin();
+void update(uint8_t state, displayData data);
 
 }  // namespace Display
 
